@@ -1,5 +1,7 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v4
+#  меню: профиль, соклановцы, задачи клана, мои задачи
+#  админ: добавление / просмотр / редактирование / удаление задач
 # ============================================================
 
 import asyncio
@@ -133,6 +135,9 @@ class TaskForm(StatesGroup):
     choose_target = State()
     image = State()
 
+class TaskEditForm(StatesGroup):
+    new_text = State()
+
 class NoteForm(StatesGroup):
     text = State()
 
@@ -152,12 +157,10 @@ def main_menu_kb(tg_id: int):
     is_adm = tg_id in ADMIN_IDS
     rows = []
     if is_member(tg_id):
-        rows.append([InlineKeyboardButton(text="🎯 Мои задачи", callback_data="my_tasks")])
-        rows.append([InlineKeyboardButton(text="📌 Задачи клана", callback_data="tasks_list")])
-        rows.append([InlineKeyboardButton(text="👥 Участники", callback_data="members_list")])
-        rows.append([InlineKeyboardButton(text="📝 Заметки", callback_data="notes_list")])
         rows.append([InlineKeyboardButton(text="👤 Мой профиль", callback_data="my_profile")])
-        rows.append([InlineKeyboardButton(text="📌 ТАКТИКА", callback_data="tactics_list")])
+        rows.append([InlineKeyboardButton(text="👥 Соклановцы", callback_data="members_list")])
+        rows.append([InlineKeyboardButton(text="📌 Задачи клана", callback_data="tasks_list")])
+        rows.append([InlineKeyboardButton(text="🎯 Мои задачи", callback_data="my_tasks")])
     else:
         rows.append([InlineKeyboardButton(text="📝 Подать заявку", callback_data="apply")])
         rows.append([InlineKeyboardButton(text="📌 ТАКТИКА", callback_data="tactics_list")])
@@ -177,11 +180,12 @@ def admin_panel_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➕ Добавить общую задачу", callback_data="admin_add_task_global")],
         [InlineKeyboardButton(text="➕ Добавить личную задачу", callback_data="admin_add_task_personal")],
-        [InlineKeyboardButton(text="➕ Добавить тактику", callback_data="admin_add_tactic")],
-        [InlineKeyboardButton(text="📝 Добавить заметку", callback_data="admin_add_note")],
+        [InlineKeyboardButton(text="📋 Все задачи (ред/удалить)", callback_data="admin_tasks_all")],
         [InlineKeyboardButton(text="📋 Анкеты (все заявки)", callback_data="admin_apps")],
         [InlineKeyboardButton(text="👥 Удалить участника", callback_data="admin_members_del")],
+        [InlineKeyboardButton(text="➕ Добавить тактику", callback_data="admin_add_tactic")],
         [InlineKeyboardButton(text="🗑 Удалить тактику", callback_data="admin_tactics_del")],
+        [InlineKeyboardButton(text="📝 Добавить заметку", callback_data="admin_add_note")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")]
     ])
 
@@ -344,7 +348,7 @@ async def reject_app(callback: CallbackQuery):
         except Exception:
             pass
 
-# ---------------- УЧАСТНИКИ ----------------
+# ---------------- СОКЛАНОВЦЫ ----------------
 @dp.callback_query(F.data == "members_list")
 async def show_members(callback: CallbackQuery):
     await callback.answer()
@@ -391,41 +395,6 @@ async def my_profile(callback: CallbackQuery):
     )
     await callback.message.answer(txt, parse_mode="HTML", reply_markup=back_kb())
 
-# ---------------- ЗАМЕТКИ ----------------
-@dp.callback_query(F.data == "notes_list")
-async def show_notes(callback: CallbackQuery):
-    await callback.answer()
-    if not is_member(callback.from_user.id):
-        await callback.message.answer("Доступно только участникам клана.", reply_markup=back_kb())
-        return
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM notes ORDER BY id DESC")
-            rows = cur.fetchall()
-    if not rows:
-        await callback.message.answer("📝 Заметок пока нет.", reply_markup=back_kb())
-        return
-    out = "📝 <b>Заметки и объявления</b>\n\n"
-    for n in rows:
-        out += f"• {n['text']}\n\n"
-    await callback.message.answer(out, parse_mode="HTML", reply_markup=back_kb())
-
-@dp.message(Command("new_note"))
-async def new_note(message: Message, state: FSMContext):
-    if message.from_user.id not in ADMIN_IDS:
-        return
-    await state.set_state(NoteForm.text)
-    await message.answer("📝 Введи текст заметки/объявления:")
-
-@dp.message(NoteForm.text)
-async def note_text(message: Message, state: FSMContext):
-    await state.clear()
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("INSERT INTO notes (text) VALUES (%s)", (message.text.strip(),))
-        conn.commit()
-    await message.answer("✅ Заметка добавлена!", reply_markup=back_kb())
-
 # ---------------- ЗАДАЧИ: ОБЩИЙ СПИСОК ----------------
 @dp.callback_query(F.data == "tasks_list")
 async def show_tasks(callback: CallbackQuery):
@@ -458,19 +427,19 @@ async def my_tasks(callback: CallbackQuery):
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT * FROM tasks
-                WHERE target_tg_id IS NULL OR target_tg_id = %s
+                WHERE target_tg_id = %s
                 ORDER BY is_done ASC, id DESC
             """, (callback.from_user.id,))
             rows = cur.fetchall()
     if not rows:
-        await callback.message.answer("🎯 У тебя пока нет задач.", reply_markup=back_kb())
+        await callback.message.answer("🎯 У тебя пока нет личных задач.", reply_markup=back_kb())
         return
-    header = await callback.message.answer("🎯 <b>Твои задачи</b>", parse_mode="HTML")
+    await callback.message.answer("🎯 <b>Твои задачи</b>", parse_mode="HTML")
     for t in rows:
         await send_task_card(callback.from_user.id, callback.message, t)
 
 async def send_task_card(user_id: int, message: Message, t: dict):
-    mark = "🔹 Личная" if t.get("is_personal") else "🌐 Общая"
+    mark = f"🔹 Личная — {t.get('target_nickname')}" if t.get("is_personal") else "🌐 Общая"
     status = "✅ Выполнено" if t.get("is_done") else "⏳ В работе"
     txt = f"📌 {t['text']}\n\n<i>{mark}</i> · {status}"
     btns = []
@@ -586,6 +555,69 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
     await state.clear()
     await message.answer("✅ Задача создана!", reply_markup=back_kb())
 
+# ---------------- АДМИН: ВСЕ ЗАДАЧИ (ПРОСМОТР + РЕД + УДАЛ) ----------------
+@dp.callback_query(F.data == "admin_tasks_all")
+async def admin_tasks_all(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM tasks ORDER BY id DESC")
+            rows = cur.fetchall()
+    if not rows:
+        await callback.message.answer("Задач нет.", reply_markup=back_kb())
+        return
+    for t in rows:
+        mark = f"🔹 Личная — {t.get('target_nickname')}" if t.get("is_personal") else "🌐 Общая"
+        status = "✅ Выполнено" if t.get("is_done") else "⏳ В работе"
+        txt = f"📌 Задача #{t['id']}\n\n{t['text']}\n\n<i>{mark}</i> · {status}"
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✏️ Редактировать текст", callback_data=f"edit_task:{t['id']}")],
+            [InlineKeyboardButton(text="🗑 Удалить задачу", callback_data=f"del_task:{t['id']}")],
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")]
+        ])
+        if t.get("image_id"):
+            await callback.message.answer_photo(t["image_id"], caption=txt, parse_mode="HTML", reply_markup=kb)
+        else:
+            await callback.message.answer(txt, parse_mode="HTML", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("edit_task:"))
+async def edit_task(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    tid = int(callback.data.split(":")[1])
+    await state.update_data(edit_task_id=tid)
+    await state.set_state(TaskEditForm.new_text)
+    await callback.message.answer(f"✏️ Введи новый текст для задачи #{tid}:")
+
+@dp.message(TaskEditForm.new_text)
+async def edit_task_text(message: Message, state: FSMContext):
+    data = await state.get_data()
+    tid = data.get("edit_task_id")
+    await state.clear()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE tasks SET text = %s WHERE id = %s", (message.text.strip(), tid))
+        conn.commit()
+    await message.answer("✅ Текст задачи обновлён!", reply_markup=back_kb())
+
+@dp.callback_query(F.data.startswith("del_task:"))
+async def del_task(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    tid = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM tasks WHERE id = %s", (tid,))
+        conn.commit()
+    await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Задача удалена</b>", parse_mode="HTML")
+
 # ---------------- ТАКТИКА ----------------
 @dp.callback_query(F.data == "tactics_list")
 async def show_tactics_list(callback: CallbackQuery):
@@ -679,6 +711,23 @@ async def admin_add_note(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.set_state(NoteForm.text)
     await callback.message.answer("📝 Введи текст заметки/объявления:")
+
+# ---------------- ЗАМЕТКИ (служебные, без меню) ----------------
+@dp.message(Command("new_note"))
+async def new_note(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await state.set_state(NoteForm.text)
+    await message.answer("📝 Введи текст заметки/объявления:")
+
+@dp.message(NoteForm.text)
+async def note_text(message: Message, state: FSMContext):
+    await state.clear()
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO notes (text) VALUES (%s)", (message.text.strip(),))
+        conn.commit()
+    await message.answer("✅ Заметка добавлена!", reply_markup=back_kb())
 
 # ---------------- КОМАНДЫ АДМИНА ----------------
 @dp.message(Command("pending"))
