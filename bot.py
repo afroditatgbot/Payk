@@ -1,7 +1,6 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v4
-#  меню: профиль, соклановцы, задачи клана, мои задачи
-#  админ: добавление / просмотр / редактирование / удаление задач
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v5
+#  меню: Мой профиль, Соклановцы, Мои задачи, Админ-панель
 # ============================================================
 
 import asyncio
@@ -159,7 +158,6 @@ def main_menu_kb(tg_id: int):
     if is_member(tg_id):
         rows.append([InlineKeyboardButton(text="👤 Мой профиль", callback_data="my_profile")])
         rows.append([InlineKeyboardButton(text="👥 Соклановцы", callback_data="members_list")])
-        rows.append([InlineKeyboardButton(text="📌 Задачи клана", callback_data="tasks_list")])
         rows.append([InlineKeyboardButton(text="🎯 Мои задачи", callback_data="my_tasks")])
     else:
         rows.append([InlineKeyboardButton(text="📝 Подать заявку", callback_data="apply")])
@@ -185,7 +183,6 @@ def admin_panel_kb():
         [InlineKeyboardButton(text="👥 Удалить участника", callback_data="admin_members_del")],
         [InlineKeyboardButton(text="➕ Добавить тактику", callback_data="admin_add_tactic")],
         [InlineKeyboardButton(text="🗑 Удалить тактику", callback_data="admin_tactics_del")],
-        [InlineKeyboardButton(text="📝 Добавить заметку", callback_data="admin_add_note")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")]
     ])
 
@@ -395,28 +392,7 @@ async def my_profile(callback: CallbackQuery):
     )
     await callback.message.answer(txt, parse_mode="HTML", reply_markup=back_kb())
 
-# ---------------- ЗАДАЧИ: ОБЩИЙ СПИСОК ----------------
-@dp.callback_query(F.data == "tasks_list")
-async def show_tasks(callback: CallbackQuery):
-    await callback.answer()
-    if not is_member(callback.from_user.id):
-        await callback.message.answer("Доступно только участникам клана.", reply_markup=back_kb())
-        return
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT * FROM tasks
-                WHERE target_tg_id IS NULL OR target_tg_id = %s
-                ORDER BY is_done ASC, id DESC
-            """, (callback.from_user.id,))
-            rows = cur.fetchall()
-    if not rows:
-        await callback.message.answer("📌 Задач пока нет.", reply_markup=back_kb())
-        return
-    for t in rows:
-        await send_task_card(callback.from_user.id, callback.message, t)
-
-# ---------------- ЗАДАЧИ: МОИ ----------------
+# ---------------- МОИ ЗАДАЧИ ----------------
 @dp.callback_query(F.data == "my_tasks")
 async def my_tasks(callback: CallbackQuery):
     await callback.answer()
@@ -555,7 +531,7 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
     await state.clear()
     await message.answer("✅ Задача создана!", reply_markup=back_kb())
 
-# ---------------- АДМИН: ВСЕ ЗАДАЧИ (ПРОСМОТР + РЕД + УДАЛ) ----------------
+# ---------------- АДМИН: ВСЕ ЗАДАЧИ ----------------
 @dp.callback_query(F.data == "admin_tasks_all")
 async def admin_tasks_all(callback: CallbackQuery):
     await callback.answer()
@@ -711,23 +687,6 @@ async def admin_add_note(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.set_state(NoteForm.text)
     await callback.message.answer("📝 Введи текст заметки/объявления:")
-
-# ---------------- ЗАМЕТКИ (служебные, без меню) ----------------
-@dp.message(Command("new_note"))
-async def new_note(message: Message, state: FSMContext):
-    if message.from_user.id not in ADMIN_IDS:
-        return
-    await state.set_state(NoteForm.text)
-    await message.answer("📝 Введи текст заметки/объявления:")
-
-@dp.message(NoteForm.text)
-async def note_text(message: Message, state: FSMContext):
-    await state.clear()
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("INSERT INTO notes (text) VALUES (%s)", (message.text.strip(),))
-        conn.commit()
-    await message.answer("✅ Заметка добавлена!", reply_markup=back_kb())
 
 # ---------------- КОМАНДЫ АДМИНА ----------------
 @dp.message(Command("pending"))
