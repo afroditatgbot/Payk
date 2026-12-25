@@ -1,6 +1,6 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v11
-#  кнопка "Выполнено" только у админов
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v13
+#  + раздел Альянсы/Враги (со скриншотами), список кнопками
 # ============================================================
 
 import asyncio
@@ -79,6 +79,14 @@ def init_db():
                 created_at TIMESTAMP DEFAULT NOW(),
                 is_done BOOLEAN DEFAULT FALSE
             );
+            CREATE TABLE IF NOT EXISTS relations (
+                id SERIAL PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                description TEXT,
+                image_id TEXT,
+                created_at TIMESTAMP DEFAULT NOW()
+            );
             """)
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_personal BOOLEAN DEFAULT FALSE;")
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_done BOOLEAN DEFAULT FALSE;")
@@ -124,6 +132,12 @@ class TaskForm(StatesGroup):
 class TaskEditForm(StatesGroup):
     new_text = State()
 
+class RelationForm(StatesGroup):
+    name = State()
+    kind = State()
+    description = State()
+    image = State()
+
 # ---------------- ХЕЛПЕРЫ ----------------
 def is_member(tg_id: int) -> bool:
     with db_conn() as conn:
@@ -143,6 +157,7 @@ def main_menu_kb(tg_id: int):
         rows.append([InlineKeyboardButton(text="👤 Мой профиль", callback_data="my_profile")])
         rows.append([InlineKeyboardButton(text="👥 Соклановцы", callback_data="members_list")])
         rows.append([InlineKeyboardButton(text="🎯 Мои задачи", callback_data="my_tasks")])
+        rows.append([InlineKeyboardButton(text="🤝 Альянсы/Враги", callback_data="relations_list")])
     else:
         rows.append([InlineKeyboardButton(text="📝 Подать заявку", callback_data="apply")])
     if is_adm:
@@ -164,6 +179,8 @@ def admin_panel_kb():
         [InlineKeyboardButton(text="📋 Все задачи (ред/удалить)", callback_data="admin_tasks_all")],
         [InlineKeyboardButton(text="📋 Анкеты (все заявки)", callback_data="admin_apps")],
         [InlineKeyboardButton(text="👥 Удалить участника", callback_data="admin_members_del")],
+        [InlineKeyboardButton(text="➕ Добавить альянс/врага", callback_data="admin_add_relation")],
+        [InlineKeyboardButton(text="🗑 Удалить альянс/врага", callback_data="admin_del_relation")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")]
     ])
 
@@ -463,7 +480,7 @@ async def my_tasks(callback: CallbackQuery):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
     )
 
-# ---------------- КАРТОЧКА ЗАДАЧИ (ДЛЯ ВСЕХ) ----------------
+# ---------------- КАРТОЧКА ЗАДАЧИ ----------------
 @dp.callback_query(F.data.startswith("task_card:"))
 async def task_card(callback: CallbackQuery):
     await callback.answer()
@@ -773,6 +790,223 @@ async def del_task(callback: CallbackQuery):
         conn.commit()
     await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Задача удалена</b>", parse_mode="HTML")
 
+# ---------------- АДМИН: АНКЕТЫ (СПИСОК) ----------------
+@dp.callback_query(F.data == "admin_apps")
+async def admin_apps(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, name, nickname, status FROM applications ORDER BY id DESC")
+            rows = cur.fetchall()
+    if not rows:
+        await callback.message.answer("Заявок нет.", reply_markup=back_kb())
+        return
+    kb_rows = []
+    for a in rows:
+        kb_rows.append([InlineKeyboardButton(
+            text=f"#{a['id']} — {a['nickname']} ({a['name']}) [{a['status']}]",
+            callback_data=f"app_card:{a['id']}"
+        )])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")])
+    await callback.message.answer(
+        "📋 <b>Все заявки</b>\n\nВыбери заявку:",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    )
+
+@dp.callback_query(F.data.startswith("app_card:"))
+async def admin_app_card(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    app_id = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM applications WHERE id = %s", (app_id,))
+            a = cur.fetchone()
+    if not a:
+        await callback.message.answer("Заявка не найдена.", reply_markup=back_kb())
+        return
+    txt = (
+        f"#{a['id']} — <b>{a['status']}</b>\n"
+        f"Имя: {a['name']}\nНик: {a['nickname']}\nВозраст: {a['age']}\n"
+        f"Город: {a['city']}\nСтаж: {a['hours_played']}\nДонат: {a['donation']}\n"
+        f"Сильные: {a['strengths']}\nЛюбимое: {a['favorite_activity']}\n"
+        f"ID: {a['tg_id']}"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🗑 Удалить заявку", callback_data=f"del_app:{a['id']}")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_apps")]
+    ])
+    await callback.message.answer(txt, parse_mode="HTML", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("del_app:"))
+async def del_app(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    app_id = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM applications WHERE id = %s", (app_id,))
+        conn.commit()
+    await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Удалено</b>", parse_mode="HTML")
+
+# ---------------- АЛЬЯНСЫ / ВРАГИ (ДЛЯ ВСЕХ УЧАСТНИКОВ) ----------------
+@dp.callback_query(F.data == "relations_list")
+async def relations_list(callback: CallbackQuery):
+    await callback.answer()
+    if not is_member(callback.from_user.id):
+        await callback.message.answer("Доступно только участникам клана.", reply_markup=back_kb())
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, name, kind FROM relations ORDER BY id DESC")
+            rows = cur.fetchall()
+    if not rows:
+        await callback.message.answer("🤝 Карточек пока нет.", reply_markup=back_kb())
+        return
+    kb_rows = []
+    for r in rows:
+        icon = "🤝" if r["kind"] == "alliance" else "⚔️"
+        label = "Альянс" if r["kind"] == "alliance" else "Враг"
+        kb_rows.append([InlineKeyboardButton(
+            text=f"{icon} {r['name']} — {label}",
+            callback_data=f"relation_card:{r['id']}"
+        )])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")])
+    await callback.message.answer(
+        "🤝 <b>Альянсы / Враги</b>\n\nВыбери карточку:",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    )
+
+@dp.callback_query(F.data.startswith("relation_card:"))
+async def relation_card(callback: CallbackQuery):
+    await callback.answer()
+    rid = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM relations WHERE id = %s", (rid,))
+            r = cur.fetchone()
+    if not r:
+        await callback.message.answer("Карточка не найдена.", reply_markup=back_kb())
+        return
+    icon = "🤝 Альянс" if r["kind"] == "alliance" else "⚔️ Враг"
+    caption = f"<b>{r['name']}</b>\nСтатус: <b>{icon}</b>\n\n{r.get('description') or ''}"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="relations_list")]
+    ])
+    if r.get("image_id"):
+        await callback.message.answer_photo(r["image_id"], caption=caption, parse_mode="HTML", reply_markup=kb)
+    else:
+        await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
+
+# ---------------- АДМИН: ДОБАВИТЬ КАРТОЧКУ ----------------
+@dp.callback_query(F.data == "admin_add_relation")
+async def admin_add_relation(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    await state.set_state(RelationForm.name)
+    await callback.message.answer("🤝 Введи <b>название клана/ник игрока</b>:", parse_mode="HTML")
+
+@dp.message(RelationForm.name)
+async def relation_name(message: Message, state: FSMContext):
+    await state.update_data(name=message.text.strip())
+    await state.set_state(RelationForm.kind)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🤝 Альянс", callback_data="rel_kind:alliance")],
+        [InlineKeyboardButton(text="⚔️ Враг", callback_data="rel_kind:enemy")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")]
+    ])
+    await message.answer("Выбери статус:", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("rel_kind:"))
+async def relation_kind(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    kind = callback.data.split(":")[1]
+    await state.update_data(kind=kind)
+    await state.set_state(RelationForm.description)
+    await callback.message.answer("Введи <b>описание</b> (или напиши «-» если без описания):", parse_mode="HTML")
+
+@dp.message(RelationForm.description)
+async def relation_description(message: Message, state: FSMContext):
+    desc = message.text.strip()
+    await state.update_data(description="" if desc == "-" else desc)
+    await state.set_state(RelationForm.image)
+    await message.answer("📷 Прикрепи скриншот (база/место) или напиши «нет»:")
+
+@dp.message(RelationForm.image, F.photo)
+async def relation_image_photo(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await _save_relation_and_finish(message, state, data, message.photo[-1].file_id)
+
+@dp.message(RelationForm.image, F.text)
+async def relation_image_text(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await _save_relation_and_finish(message, state, data, None)
+
+async def _save_relation_and_finish(message: Message, state: FSMContext, data: dict, image_id):
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO relations (name, kind, description, image_id) VALUES (%s,%s,%s,%s)",
+                (data.get("name"), data.get("kind"), data.get("description"), image_id)
+            )
+        conn.commit()
+    await state.clear()
+    await message.answer("✅ Карточка добавлена!", reply_markup=back_kb())
+
+# ---------------- АДМИН: УДАЛИТЬ КАРТОЧКУ ----------------
+@dp.callback_query(F.data == "admin_del_relation")
+async def admin_del_relation(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, name, kind FROM relations ORDER BY id DESC")
+            rows = cur.fetchall()
+    if not rows:
+        await callback.message.answer("Карточек нет.", reply_markup=back_kb())
+        return
+    kb_rows = []
+    for r in rows:
+        icon = "🤝" if r["kind"] == "alliance" else "⚔️"
+        kb_rows.append([InlineKeyboardButton(
+            text=f"🗑 {icon} {r['name']}",
+            callback_data=f"del_relation:{r['id']}"
+        )])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")])
+    await callback.message.answer(
+        "🗑 Выбери карточку для удаления:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    )
+
+@dp.callback_query(F.data.startswith("del_relation:"))
+async def del_relation(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    rid = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM relations WHERE id = %s", (rid,))
+        conn.commit()
+    await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Удалено</b>", parse_mode="HTML")
+
 # ---------------- КОМАНДЫ АДМИНА ----------------
 @dp.message(Command("pending"))
 async def cmd_pending(message: Message):
@@ -819,46 +1053,6 @@ async def admin_panel(callback: CallbackQuery):
         await callback.answer("Нет прав", show_alert=True)
         return
     await callback.message.answer("🛠 <b>Админ-панель</b>", parse_mode="HTML", reply_markup=admin_panel_kb())
-
-@dp.callback_query(F.data == "admin_apps")
-async def admin_apps(callback: CallbackQuery):
-    await callback.answer()
-    if callback.from_user.id not in ADMIN_IDS:
-        await callback.answer("Нет прав", show_alert=True)
-        return
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM applications ORDER BY id DESC")
-            rows = cur.fetchall()
-    if not rows:
-        await callback.message.answer("Заявок нет.", reply_markup=back_kb())
-        return
-    for a in rows:
-        txt = (
-            f"#{a['id']} — <b>{a['status']}</b>\n"
-            f"Имя: {a['name']}\nНик: {a['nickname']}\nВозраст: {a['age']}\n"
-            f"Город: {a['city']}\nСтаж: {a['hours_played']}\nДонат: {a['donation']}\n"
-            f"Сильные: {a['strengths']}\nЛюбимое: {a['favorite_activity']}\n"
-            f"ID: {a['tg_id']}"
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🗑 Удалить заявку", callback_data=f"del_app:{a['id']}")],
-            [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")]
-        ])
-        await callback.message.answer(txt, parse_mode="HTML", reply_markup=kb)
-
-@dp.callback_query(F.data.startswith("del_app:"))
-async def del_app(callback: CallbackQuery):
-    await callback.answer()
-    if callback.from_user.id not in ADMIN_IDS:
-        await callback.answer("Нет прав", show_alert=True)
-        return
-    app_id = int(callback.data.split(":")[1])
-    with db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM applications WHERE id = %s", (app_id,))
-        conn.commit()
-    await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Удалено</b>", parse_mode="HTML")
 
 @dp.callback_query(F.data == "admin_members_del")
 async def admin_members_del(callback: CallbackQuery):
