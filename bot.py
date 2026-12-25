@@ -1,6 +1,6 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v13
-#  + раздел Альянсы/Враги (со скриншотами), список кнопками
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v17
+#  Разведданные: скриншот обязателен, поле "Расчёт СИХ"
 # ============================================================
 
 import asyncio
@@ -87,11 +87,26 @@ def init_db():
                 image_id TEXT,
                 created_at TIMESTAMP DEFAULT NOW()
             );
+            CREATE TABLE IF NOT EXISTS raids (
+                id SERIAL PRIMARY KEY,
+                clan_name TEXT NOT NULL,
+                coordinates TEXT,
+                people_count TEXT,
+                force_estimate TEXT,
+                raid_role TEXT,
+                description TEXT,
+                image_id TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                submitted_by BIGINT,
+                created_at TIMESTAMP DEFAULT NOW()
+            );
             """)
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_personal BOOLEAN DEFAULT FALSE;")
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_done BOOLEAN DEFAULT FALSE;")
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS image_id TEXT;")
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category TEXT;")
+            cur.execute("ALTER TABLE raids ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending';")
+            cur.execute("ALTER TABLE raids ADD COLUMN IF NOT EXISTS submitted_by BIGINT;")
         conn.commit()
 
 # ---------------- ПРАВИЛА ----------------
@@ -138,6 +153,15 @@ class RelationForm(StatesGroup):
     description = State()
     image = State()
 
+class RaidForm(StatesGroup):
+    clan_name = State()
+    coordinates = State()
+    people_count = State()
+    force_estimate = State()
+    raid_role = State()
+    description = State()
+    image = State()
+
 # ---------------- ХЕЛПЕРЫ ----------------
 def is_member(tg_id: int) -> bool:
     with db_conn() as conn:
@@ -157,6 +181,8 @@ def main_menu_kb(tg_id: int):
         rows.append([InlineKeyboardButton(text="👤 Мой профиль", callback_data="my_profile")])
         rows.append([InlineKeyboardButton(text="👥 Соклановцы", callback_data="members_list")])
         rows.append([InlineKeyboardButton(text="🎯 Мои задачи", callback_data="my_tasks")])
+        rows.append([InlineKeyboardButton(text="🗺️ Разведданные", callback_data="raids_list")])
+        rows.append([InlineKeyboardButton(text="📝 Подать разведданные", callback_data="submit_raid")])
         rows.append([InlineKeyboardButton(text="🤝 Альянсы/Враги", callback_data="relations_list")])
     else:
         rows.append([InlineKeyboardButton(text="📝 Подать заявку", callback_data="apply")])
@@ -172,6 +198,14 @@ def admin_decision_kb(app_id: int):
         ]
     ])
 
+def raid_decision_kb(raid_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ Принять", callback_data=f"raid_accept:{raid_id}"),
+            InlineKeyboardButton(text="❌ Отклонить", callback_data=f"raid_reject:{raid_id}")
+        ]
+    ])
+
 def admin_panel_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➕ Добавить общую задачу", callback_data="admin_add_task_global")],
@@ -181,6 +215,8 @@ def admin_panel_kb():
         [InlineKeyboardButton(text="👥 Удалить участника", callback_data="admin_members_del")],
         [InlineKeyboardButton(text="➕ Добавить альянс/врага", callback_data="admin_add_relation")],
         [InlineKeyboardButton(text="🗑 Удалить альянс/врага", callback_data="admin_del_relation")],
+        [InlineKeyboardButton(text="📋 Заявки на разведку", callback_data="admin_raids_pending")],
+        [InlineKeyboardButton(text="🗑 Удалить разведку", callback_data="admin_raids_del")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")]
     ])
 
@@ -301,7 +337,7 @@ async def form_favorite(message: Message, state: FSMContext):
         except Exception:
             pass
 
-# ---------------- ПРИНЯТЬ / ОТКЛОНИТЬ ----------------
+# ---------------- ПРИНЯТЬ / ОТКЛОНИТЬ ЗАЯВКУ ----------------
 @dp.callback_query(F.data.startswith("accept:"))
 async def accept_app(callback: CallbackQuery):
     if callback.from_user.id not in ADMIN_IDS:
@@ -353,7 +389,7 @@ async def reject_app(callback: CallbackQuery):
         except Exception:
             pass
 
-# ---------------- СОКЛАНОВЦЫ: СПИСОК ----------------
+# ---------------- СОКЛАНОВЦЫ ----------------
 @dp.callback_query(F.data == "members_list")
 async def show_members(callback: CallbackQuery):
     await callback.answer()
@@ -380,7 +416,6 @@ async def show_members(callback: CallbackQuery):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
     )
 
-# ---------------- КАРТОЧКА СОКЛАНОВЦА ----------------
 @dp.callback_query(F.data.startswith("member_card:"))
 async def member_card(callback: CallbackQuery):
     await callback.answer()
@@ -404,7 +439,6 @@ async def member_card(callback: CallbackQuery):
     btns.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="members_list")])
     await callback.message.answer(txt, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
 
-# ---------------- НАЗНАЧИТЬ ИЗ КАРТОЧКИ ----------------
 @dp.callback_query(F.data.startswith("assign_to:"))
 async def assign_to(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
@@ -445,7 +479,7 @@ async def my_profile(callback: CallbackQuery):
     )
     await callback.message.answer(txt, parse_mode="HTML", reply_markup=back_kb())
 
-# ---------------- МОИ ЗАДАЧИ: СПИСОК ----------------
+# ---------------- МОИ ЗАДАЧИ ----------------
 @dp.callback_query(F.data == "my_tasks")
 async def my_tasks(callback: CallbackQuery):
     await callback.answer()
@@ -480,7 +514,6 @@ async def my_tasks(callback: CallbackQuery):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
     )
 
-# ---------------- КАРТОЧКА ЗАДАЧИ ----------------
 @dp.callback_query(F.data.startswith("task_card:"))
 async def task_card(callback: CallbackQuery):
     await callback.answer()
@@ -692,7 +725,7 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
             except Exception:
                 pass
 
-# ---------------- АДМИН: ВСЕ ЗАДАЧИ (СПИСОК) ----------------
+# ---------------- АДМИН: ВСЕ ЗАДАЧИ ----------------
 @dp.callback_query(F.data == "admin_tasks_all")
 async def admin_tasks_all(callback: CallbackQuery):
     await callback.answer()
@@ -790,7 +823,7 @@ async def del_task(callback: CallbackQuery):
         conn.commit()
     await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Задача удалена</b>", parse_mode="HTML")
 
-# ---------------- АДМИН: АНКЕТЫ (СПИСОК) ----------------
+# ---------------- АДМИН: АНКЕТЫ ----------------
 @dp.callback_query(F.data == "admin_apps")
 async def admin_apps(callback: CallbackQuery):
     await callback.answer()
@@ -857,7 +890,7 @@ async def del_app(callback: CallbackQuery):
         conn.commit()
     await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Удалено</b>", parse_mode="HTML")
 
-# ---------------- АЛЬЯНСЫ / ВРАГИ (ДЛЯ ВСЕХ УЧАСТНИКОВ) ----------------
+# ---------------- АЛЬЯНСЫ / ВРАГИ ----------------
 @dp.callback_query(F.data == "relations_list")
 async def relations_list(callback: CallbackQuery):
     await callback.answer()
@@ -907,7 +940,6 @@ async def relation_card(callback: CallbackQuery):
     else:
         await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
 
-# ---------------- АДМИН: ДОБАВИТЬ КАРТОЧКУ ----------------
 @dp.callback_query(F.data == "admin_add_relation")
 async def admin_add_relation(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
@@ -937,14 +969,14 @@ async def relation_kind(callback: CallbackQuery, state: FSMContext):
     kind = callback.data.split(":")[1]
     await state.update_data(kind=kind)
     await state.set_state(RelationForm.description)
-    await callback.message.answer("Введи <b>описание</b> (или напиши «-» если без описания):", parse_mode="HTML")
+    await callback.message.answer("Введи <b>описание</b> (или напиши «-»):", parse_mode="HTML")
 
 @dp.message(RelationForm.description)
 async def relation_description(message: Message, state: FSMContext):
     desc = message.text.strip()
     await state.update_data(description="" if desc == "-" else desc)
     await state.set_state(RelationForm.image)
-    await message.answer("📷 Прикрепи скриншот (база/место) или напиши «нет»:")
+    await message.answer("📷 Прикрепи скриншот или напиши «нет»:")
 
 @dp.message(RelationForm.image, F.photo)
 async def relation_image_photo(message: Message, state: FSMContext):
@@ -967,7 +999,6 @@ async def _save_relation_and_finish(message: Message, state: FSMContext, data: d
     await state.clear()
     await message.answer("✅ Карточка добавлена!", reply_markup=back_kb())
 
-# ---------------- АДМИН: УДАЛИТЬ КАРТОЧКУ ----------------
 @dp.callback_query(F.data == "admin_del_relation")
 async def admin_del_relation(callback: CallbackQuery):
     await callback.answer()
@@ -1004,6 +1035,287 @@ async def del_relation(callback: CallbackQuery):
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM relations WHERE id = %s", (rid,))
+        conn.commit()
+    await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Удалено</b>", parse_mode="HTML")
+
+# ---------------- РАЗВЕДДАННЫЕ: ПОДАЧА ИГРОКОМ ----------------
+@dp.callback_query(F.data == "submit_raid")
+async def submit_raid(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if not is_member(callback.from_user.id):
+        await callback.message.answer("Доступно только участникам клана.", reply_markup=back_kb())
+        return
+    await state.set_state(RaidForm.clan_name)
+    await callback.message.answer("🗺️ <b>Разведданные</b>\n\n1/7. Введи <b>название клана / кто живёт</b>:", parse_mode="HTML", reply_markup=back_kb())
+
+@dp.message(RaidForm.clan_name)
+async def raid_clan_name(message: Message, state: FSMContext):
+    await state.update_data(clan_name=message.text.strip())
+    await state.set_state(RaidForm.coordinates)
+    await message.answer("2/7. Введи <b>координаты</b>:")
+
+@dp.message(RaidForm.coordinates)
+async def raid_coordinates(message: Message, state: FSMContext):
+    await state.update_data(coordinates=message.text.strip())
+    await state.set_state(RaidForm.people_count)
+    await message.answer("3/7. Введи <b>численность игроков</b>:")
+
+@dp.message(RaidForm.people_count)
+async def raid_people(message: Message, state: FSMContext):
+    await state.update_data(people_count=message.text.strip())
+    await state.set_state(RaidForm.force_estimate)
+    await message.answer("4/7. Введи <b>расчёт СИХ (СИ4 / ракеты / прочее)</b>:")
+
+@dp.message(RaidForm.force_estimate)
+async def raid_force(message: Message, state: FSMContext):
+    await state.update_data(force_estimate=message.text.strip())
+    await state.set_state(RaidForm.raid_role)
+    await message.answer("5/7. Введи <b>роль в рейде</b> (кто что делает):")
+
+@dp.message(RaidForm.raid_role)
+async def raid_role(message: Message, state: FSMContext):
+    await state.update_data(raid_role=message.text.strip())
+    await state.set_state(RaidForm.description)
+    await message.answer("6/7. Введи <b>прочие разведданные</b> (или «-»):")
+
+@dp.message(RaidForm.description)
+async def raid_description(message: Message, state: FSMContext):
+    desc = message.text.strip()
+    await state.update_data(description="" if desc == "-" else desc)
+    await state.set_state(RaidForm.image)
+    await message.answer("7/7. 📷 <b>Прикрепи скриншот базы</b> (обязательно!):", parse_mode="HTML")
+
+@dp.message(RaidForm.image, F.photo)
+async def raid_image_photo(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await _save_raid_and_finish(message, state, data, message.photo[-1].file_id)
+
+@dp.message(RaidForm.image, F.text)
+async def raid_image_text(message: Message, state: FSMContext):
+    await message.answer("⚠️ Скриншот обязателен! Пришли фото базы, пожалуйста.")
+
+async def _save_raid_and_finish(message: Message, state: FSMContext, data: dict, image_id):
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO raids (clan_name, coordinates, people_count, force_estimate, raid_role, description, image_id, submitted_by) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                (data.get("clan_name"), data.get("coordinates"), data.get("people_count"),
+                 data.get("force_estimate"), data.get("raid_role"), data.get("description"),
+                 image_id, message.from_user.id)
+            )
+            raid_id = cur.fetchone()["id"]
+        conn.commit()
+    await state.clear()
+    await message.answer("✅ Разведданные отправлены! Жди проверки админами.", reply_markup=back_kb())
+
+    caption = (
+        f"🆕 <b>Разведданные #{raid_id}</b>\n\n"
+        f"🏰 Клан/кто живёт: <b>{data.get('clan_name')}</b>\n"
+        f"📍 Координаты: <b>{data.get('coordinates')}</b>\n"
+        f"👥 Численность: <b>{data.get('people_count')}</b>\n"
+        f"💥 Расчёт СИХ: <b>{data.get('force_estimate')}</b>\n"
+        f"🎯 Роль в рейде: <b>{data.get('raid_role')}</b>\n"
+        f"📝 Прочее: {data.get('description') or '—'}\n\n"
+        f"<i>От: {message.from_user.full_name}</i>"
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            await bot.send_photo(admin_id, image_id, caption=caption, parse_mode="HTML",
+                                 reply_markup=raid_decision_kb(raid_id))
+        except Exception:
+            try:
+                await bot.send_message(admin_id, caption, parse_mode="HTML",
+                                       reply_markup=raid_decision_kb(raid_id))
+            except Exception:
+                pass
+
+# ---------------- РАЗВЕДДАННЫЕ: ПРИНЯТЬ / ОТКЛОНИТЬ ----------------
+@dp.callback_query(F.data.startswith("raid_accept:"))
+async def raid_accept(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    raid_id = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM raids WHERE id = %s", (raid_id,))
+            r = cur.fetchone()
+            if not r:
+                await callback.answer("Не найдено", show_alert=True)
+                return
+            cur.execute("UPDATE raids SET status = 'accepted' WHERE id = %s", (raid_id,))
+        conn.commit()
+    await callback.message.edit_caption(caption=(callback.message.caption or "") + "\n\n✅ <b>ПРИНЯТО</b>", parse_mode="HTML")
+    if r.get("submitted_by"):
+        try:
+            await bot.send_message(r["submitted_by"], f"✅ Твои разведданные #{raid_id} приняты! Спасибо.")
+        except Exception:
+            pass
+
+@dp.callback_query(F.data.startswith("raid_reject:"))
+async def raid_reject(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    raid_id = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM raids WHERE id = %s", (raid_id,))
+            r = cur.fetchone()
+            cur.execute("UPDATE raids SET status = 'rejected' WHERE id = %s", (raid_id,))
+        conn.commit()
+    await callback.message.edit_caption(caption=(callback.message.caption or "") + "\n\n❌ <b>ОТКЛОНЕНО</b>", parse_mode="HTML")
+    if r and r.get("submitted_by"):
+        try:
+            await bot.send_message(r["submitted_by"], f"❌ Твои разведданные #{raid_id} отклонены.")
+        except Exception:
+            pass
+
+# ---------------- РАЗВЕДДАННЫЕ: СПИСОК (ПРИНЯТЫЕ) ----------------
+@dp.callback_query(F.data == "raids_list")
+async def raids_list(callback: CallbackQuery):
+    await callback.answer()
+    if not is_member(callback.from_user.id):
+        await callback.message.answer("Доступно только участникам клана.", reply_markup=back_kb())
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, clan_name, coordinates FROM raids WHERE status = 'accepted' ORDER BY id DESC")
+            rows = cur.fetchall()
+    if not rows:
+        await callback.message.answer("🗺️ Принятых разведданных пока нет.", reply_markup=back_kb())
+        return
+    kb_rows = []
+    for r in rows:
+        coords = r.get("coordinates") or ""
+        kb_rows.append([InlineKeyboardButton(
+            text=f"🗺️ {r['clan_name']}" + (f" — {coords}" if coords else ""),
+            callback_data=f"raid_card:{r['id']}"
+        )])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")])
+    await callback.message.answer(
+        "🗺️ <b>Разведданные (принятые)</b>\n\nВыбери карточку:",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    )
+
+@dp.callback_query(F.data.startswith("raid_card:"))
+async def raid_card(callback: CallbackQuery):
+    await callback.answer()
+    rid = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM raids WHERE id = %s AND status = 'accepted'", (rid,))
+            r = cur.fetchone()
+    if not r:
+        await callback.message.answer("Карточка не найдена.", reply_markup=back_kb())
+        return
+    caption = (
+        f"🗺️ <b>Рейд: {r['clan_name']}</b>\n\n"
+        f"📍 Координаты: <b>{r.get('coordinates') or '—'}</b>\n"
+        f"👥 Численность: <b>{r.get('people_count') or '—'}</b>\n"
+        f"💥 Расчёт СИХ: <b>{r.get('force_estimate') or '—'}</b>\n"
+        f"🎯 Роль в рейде: <b>{r.get('raid_role') or '—'}</b>\n\n"
+        f"📝 {r.get('description') or ''}"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="raids_list")]
+    ])
+    if r.get("image_id"):
+        await callback.message.answer_photo(r["image_id"], caption=caption, parse_mode="HTML", reply_markup=kb)
+    else:
+        await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
+
+# ---------------- АДМИН: ЗАЯВКИ НА РАЗВЕДКУ (PENDING) ----------------
+@dp.callback_query(F.data == "admin_raids_pending")
+async def admin_raids_pending(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, clan_name, submitted_by FROM raids WHERE status = 'pending' ORDER BY id DESC")
+            rows = cur.fetchall()
+    if not rows:
+        await callback.message.answer("Заявок на разведку нет.", reply_markup=back_kb())
+        return
+    kb_rows = []
+    for r in rows:
+        kb_rows.append([InlineKeyboardButton(
+            text=f"🕒 #{r['id']} — {r['clan_name']}",
+            callback_data=f"raid_pending_card:{r['id']}"
+        )])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")])
+    await callback.message.answer(
+        "📋 <b>Заявки на разведку (pending)</b>\n\nВыбери:",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    )
+
+@dp.callback_query(F.data.startswith("raid_pending_card:"))
+async def raid_pending_card(callback: CallbackQuery):
+    await callback.answer()
+    rid = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM raids WHERE id = %s", (rid,))
+            r = cur.fetchone()
+    if not r:
+        await callback.message.answer("Не найдено.", reply_markup=back_kb())
+        return
+    caption = (
+        f"🕒 <b>Разведданные #{r['id']}</b>\n\n"
+        f"🏰 Клан/кто живёт: <b>{r['clan_name']}</b>\n"
+        f"📍 Координаты: <b>{r.get('coordinates') or '—'}</b>\n"
+        f"👥 Численность: <b>{r.get('people_count') or '—'}</b>\n"
+        f"💥 Расчёт СИХ: <b>{r.get('force_estimate') or '—'}</b>\n"
+        f"🎯 Роль в рейде: <b>{r.get('raid_role') or '—'}</b>\n"
+        f"📝 Прочее: {r.get('description') or '—'}\n"
+    )
+    kb = raid_decision_kb(rid)
+    if r.get("image_id"):
+        await callback.message.answer_photo(r["image_id"], caption=caption, parse_mode="HTML", reply_markup=kb)
+    else:
+        await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
+
+# ---------------- АДМИН: УДАЛИТЬ РАЗВЕДКУ ----------------
+@dp.callback_query(F.data == "admin_raids_del")
+async def admin_raids_del(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, clan_name, status FROM raids ORDER BY id DESC")
+            rows = cur.fetchall()
+    if not rows:
+        await callback.message.answer("Разведданных нет.", reply_markup=back_kb())
+        return
+    kb_rows = []
+    for r in rows:
+        kb_rows.append([InlineKeyboardButton(
+            text=f"🗑 #{r['id']} — {r['clan_name']} [{r['status']}]",
+            callback_data=f"del_raid:{r['id']}"
+        )])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")])
+    await callback.message.answer(
+        "🗑 Выбери разведданные для удаления:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    )
+
+@dp.callback_query(F.data.startswith("del_raid:"))
+async def del_raid(callback: CallbackQuery):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    rid = int(callback.data.split(":")[1])
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM raids WHERE id = %s", (rid,))
         conn.commit()
     await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Удалено</b>", parse_mode="HTML")
 
