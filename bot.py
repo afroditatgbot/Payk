@@ -1,6 +1,6 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v19
-#  + Рассылка клану из админ-панели
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v20
+#  + автоуведомления: разведка, альянс, враг
 # ============================================================
 
 import asyncio
@@ -1004,6 +1004,24 @@ async def _save_relation_and_finish(message: Message, state: FSMContext, data: d
     await state.clear()
     await message.answer("✅ Карточка добавлена!", reply_markup=back_kb())
 
+    # уведомление всем участникам
+    if data.get("kind") == "alliance":
+        txt = f"🤝 <b>Заключён альянс с {data.get('name')}!</b>\n\nПодробности — в разделе «🤝 Альянсы/Враги»."
+    else:
+        txt = f"⚔️ <b>Объявлен враг: {data.get('name')}!</b>\n\nПодробности — в разделе «🤝 Альянсы/Враги»."
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT tg_id FROM members")
+            members = cur.fetchall()
+    for m in members:
+        try:
+            if image_id:
+                await bot.send_photo(m["tg_id"], image_id, caption=txt, parse_mode="HTML")
+            else:
+                await bot.send_message(m["tg_id"], txt, parse_mode="HTML")
+        except Exception:
+            pass
+
 @dp.callback_query(F.data == "admin_del_relation")
 async def admin_del_relation(callback: CallbackQuery):
     await callback.answer()
@@ -1155,6 +1173,32 @@ async def raid_accept(callback: CallbackQuery):
     if r.get("submitted_by"):
         try:
             await bot.send_message(r["submitted_by"], f"✅ Твои разведданные #{raid_id} приняты! Спасибо.")
+        except Exception:
+            pass
+
+    # уведомление всем участникам
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT tg_id FROM members")
+            members = cur.fetchall()
+    txt = (
+        f"🗺️ <b>Новые разведданные!</b>\n\n"
+        f"🏰 Клан: <b>{r['clan_name']}</b>\n"
+        f"📍 Координаты: <b>{r.get('coordinates') or '—'}</b>\n"
+        f"👥 Численность: <b>{r.get('people_count') or '—'}</b>\n"
+        f"💥 Расчёт СИХ: <b>{r.get('force_estimate') or '—'}</b>\n"
+        f"🎯 Роль в рейде: <b>{r.get('raid_role') or '—'}</b>\n\n"
+        f"Подробнее — в разделе «🗺️ Разведданные»."
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Открыть карточку", callback_data=f"raid_card:{raid_id}")]
+    ])
+    for m in members:
+        try:
+            if r.get("image_id"):
+                await bot.send_photo(m["tg_id"], r["image_id"], caption=txt, parse_mode="HTML", reply_markup=kb)
+            else:
+                await bot.send_message(m["tg_id"], txt, parse_mode="HTML", reply_markup=kb)
         except Exception:
             pass
 
