@@ -1,6 +1,6 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v7
-#  + автоуведомление ответственному при назначении задачи
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v8
+#  общая задача -> всем, личная -> ответственному
 # ============================================================
 
 import asyncio
@@ -378,12 +378,12 @@ async def my_tasks(callback: CallbackQuery):
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT * FROM tasks
-                WHERE target_tg_id = %s
+                WHERE target_tg_id = %s OR target_tg_id IS NULL
                 ORDER BY is_done ASC, id DESC
             """, (callback.from_user.id,))
             rows = cur.fetchall()
     if not rows:
-        await callback.message.answer("🎯 У тебя пока нет личных задач.", reply_markup=back_kb())
+        await callback.message.answer("🎯 У тебя пока нет задач.", reply_markup=back_kb())
         return
     await callback.message.answer("🎯 <b>Твои задачи</b>", parse_mode="HTML")
     for t in rows:
@@ -507,17 +507,25 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
     await state.clear()
     await message.answer("✅ Задача создана!", reply_markup=back_kb())
 
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Выполнено", callback_data=f"task_done:{task_id}")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")]
+    ])
+
     target_id = data.get("target_tg_id")
     if target_id:
+        # ЛИЧНАЯ ЗАДАЧА — только ответственному
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT nickname FROM members WHERE tg_id = %s", (target_id,))
+                row = cur.fetchone()
+        nick = row["nickname"] if row else "Соклановец"
         txt = (
-            f"📌 <b>Тебе назначена новая задача</b>\n\n"
+            f"👋 Привет, <b>{nick}</b>!\n\n"
+            f"📌 У тебя появилась новая задача:\n\n"
             f"{data.get('text')}\n\n"
             f"<i>От: {message.from_user.full_name}</i>"
         )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Выполнено", callback_data=f"task_done:{task_id}")],
-            [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")]
-        ])
         try:
             if image_id:
                 await bot.send_photo(target_id, image_id, caption=txt, parse_mode="HTML", reply_markup=kb)
@@ -525,6 +533,26 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
                 await bot.send_message(target_id, txt, parse_mode="HTML", reply_markup=kb)
         except Exception:
             pass
+    else:
+        # ОБЩАЯ ЗАДАЧА — всем участникам
+        txt = (
+            f"📢 <b>Ку, Пауки!</b>\n\n"
+            f"У нас появилась новая задача:\n\n"
+            f"{data.get('text')}\n\n"
+            f"<i>От: {message.from_user.full_name}</i>"
+        )
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT tg_id FROM members")
+                members = cur.fetchall()
+        for m in members:
+            try:
+                if image_id:
+                    await bot.send_photo(m["tg_id"], image_id, caption=txt, parse_mode="HTML", reply_markup=kb)
+                else:
+                    await bot.send_message(m["tg_id"], txt, parse_mode="HTML", reply_markup=kb)
+            except Exception:
+                pass
 
 # ---------------- АДМИН: ВСЕ ЗАДАЧИ ----------------
 @dp.callback_query(F.data == "admin_tasks_all")
