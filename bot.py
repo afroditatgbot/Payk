@@ -1,7 +1,6 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v6
-#  меню: Мой профиль, Соклановцы, Мои задачи, Админ-панель
-#  админ: задачи (доб/ред/уд), анкеты, удалить участника
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v7
+#  + автоуведомление ответственному при назначении задачи
 # ============================================================
 
 import asyncio
@@ -17,8 +16,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     Message, CallbackQuery,
-    InlineKeyboardMarkup, InlineKeyboardButton,
-    ReplyKeyboardRemove
+    InlineKeyboardMarkup, InlineKeyboardButton
 )
 
 # ---------------- КОНФИГ ----------------
@@ -500,13 +498,33 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO tasks (text, target_tg_id, target_nickname, is_personal, image_id) VALUES (%s,%s,%s,%s,%s)",
+                "INSERT INTO tasks (text, target_tg_id, target_nickname, is_personal, image_id) VALUES (%s,%s,%s,%s,%s) RETURNING id",
                 (data.get("text"), data.get("target_tg_id"), data.get("target_nickname"),
                  data.get("is_personal", False), image_id)
             )
+            task_id = cur.fetchone()["id"]
         conn.commit()
     await state.clear()
     await message.answer("✅ Задача создана!", reply_markup=back_kb())
+
+    target_id = data.get("target_tg_id")
+    if target_id:
+        txt = (
+            f"📌 <b>Тебе назначена новая задача</b>\n\n"
+            f"{data.get('text')}\n\n"
+            f"<i>От: {message.from_user.full_name}</i>"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Выполнено", callback_data=f"task_done:{task_id}")],
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")]
+        ])
+        try:
+            if image_id:
+                await bot.send_photo(target_id, image_id, caption=txt, parse_mode="HTML", reply_markup=kb)
+            else:
+                await bot.send_message(target_id, txt, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            pass
 
 # ---------------- АДМИН: ВСЕ ЗАДАЧИ ----------------
 @dp.callback_query(F.data == "admin_tasks_all")
