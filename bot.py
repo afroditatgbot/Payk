@@ -1,6 +1,6 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v17
-#  Разведданные: скриншот обязателен, поле "Расчёт СИХ"
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v19
+#  + Рассылка клану из админ-панели
 # ============================================================
 
 import asyncio
@@ -162,6 +162,10 @@ class RaidForm(StatesGroup):
     description = State()
     image = State()
 
+class BroadcastForm(StatesGroup):
+    text = State()
+    image = State()
+
 # ---------------- ХЕЛПЕРЫ ----------------
 def is_member(tg_id: int) -> bool:
     with db_conn() as conn:
@@ -213,6 +217,7 @@ def admin_panel_kb():
         [InlineKeyboardButton(text="📋 Все задачи (ред/удалить)", callback_data="admin_tasks_all")],
         [InlineKeyboardButton(text="📋 Анкеты (все заявки)", callback_data="admin_apps")],
         [InlineKeyboardButton(text="👥 Удалить участника", callback_data="admin_members_del")],
+        [InlineKeyboardButton(text="📢 Рассылка клану", callback_data="admin_broadcast")],
         [InlineKeyboardButton(text="➕ Добавить альянс/врага", callback_data="admin_add_relation")],
         [InlineKeyboardButton(text="🗑 Удалить альянс/врага", callback_data="admin_del_relation")],
         [InlineKeyboardButton(text="📋 Заявки на разведку", callback_data="admin_raids_pending")],
@@ -1038,7 +1043,7 @@ async def del_relation(callback: CallbackQuery):
         conn.commit()
     await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Удалено</b>", parse_mode="HTML")
 
-# ---------------- РАЗВЕДДАННЫЕ: ПОДАЧА ИГРОКОМ ----------------
+# ---------------- РАЗВЕДДАННЫЕ: ПОДАЧА ----------------
 @dp.callback_query(F.data == "submit_raid")
 async def submit_raid(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
@@ -1070,7 +1075,7 @@ async def raid_people(message: Message, state: FSMContext):
 async def raid_force(message: Message, state: FSMContext):
     await state.update_data(force_estimate=message.text.strip())
     await state.set_state(RaidForm.raid_role)
-    await message.answer("5/7. Введи <b>роль в рейде</b> (кто что делает):")
+    await message.answer("5/7. Введи <b>роль в рейде</b>:")
 
 @dp.message(RaidForm.raid_role)
 async def raid_role(message: Message, state: FSMContext):
@@ -1172,7 +1177,7 @@ async def raid_reject(callback: CallbackQuery):
         except Exception:
             pass
 
-# ---------------- РАЗВЕДДАННЫЕ: СПИСОК (ПРИНЯТЫЕ) ----------------
+# ---------------- РАЗВЕДДАННЫЕ: СПИСОК ----------------
 @dp.callback_query(F.data == "raids_list")
 async def raids_list(callback: CallbackQuery):
     await callback.answer()
@@ -1227,7 +1232,7 @@ async def raid_card(callback: CallbackQuery):
     else:
         await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
 
-# ---------------- АДМИН: ЗАЯВКИ НА РАЗВЕДКУ (PENDING) ----------------
+# ---------------- АДМИН: ЗАЯВКИ НА РАЗВЕДКУ ----------------
 @dp.callback_query(F.data == "admin_raids_pending")
 async def admin_raids_pending(callback: CallbackQuery):
     await callback.answer()
@@ -1236,7 +1241,7 @@ async def admin_raids_pending(callback: CallbackQuery):
         return
     with db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id, clan_name, submitted_by FROM raids WHERE status = 'pending' ORDER BY id DESC")
+            cur.execute("SELECT id, clan_name FROM raids WHERE status = 'pending' ORDER BY id DESC")
             rows = cur.fetchall()
     if not rows:
         await callback.message.answer("Заявок на разведку нет.", reply_markup=back_kb())
@@ -1249,7 +1254,7 @@ async def admin_raids_pending(callback: CallbackQuery):
         )])
     kb_rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")])
     await callback.message.answer(
-        "📋 <b>Заявки на разведку (pending)</b>\n\nВыбери:",
+        "📋 <b>Заявки на разведку</b>\n\nВыбери:",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows)
     )
@@ -1318,6 +1323,62 @@ async def del_raid(callback: CallbackQuery):
             cur.execute("DELETE FROM raids WHERE id = %s", (rid,))
         conn.commit()
     await callback.message.edit_text(callback.message.text + "\n\n🗑 <b>Удалено</b>", parse_mode="HTML")
+
+# ---------------- АДМИН: РАССЫЛКА КЛАНУ ----------------
+@dp.callback_query(F.data == "admin_broadcast")
+async def admin_broadcast(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Нет прав", show_alert=True)
+        return
+    await state.set_state(BroadcastForm.text)
+    await callback.message.answer(
+        "📢 <b>Рассылка клану</b>\n\nВведи текст сообщения (его получат все участники):",
+        parse_mode="HTML"
+    )
+
+@dp.message(BroadcastForm.text)
+async def broadcast_text(message: Message, state: FSMContext):
+    await state.update_data(text=message.text.strip())
+    await state.set_state(BroadcastForm.image)
+    await message.answer("📷 Прикрепи картинку к рассылке или напиши «нет»:")
+
+@dp.message(BroadcastForm.image, F.photo)
+async def broadcast_image_photo(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await _send_broadcast(message, state, data, message.photo[-1].file_id)
+
+@dp.message(BroadcastForm.image, F.text)
+async def broadcast_image_text(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await _send_broadcast(message, state, data, None)
+
+async def _send_broadcast(message: Message, state: FSMContext, data: dict, image_id):
+    txt = (
+        f"📢 <b>Сообщение от клана PAYK</b>\n\n"
+        f"{data.get('text')}\n\n"
+        f"<i>От: {message.from_user.full_name}</i>"
+    )
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT tg_id FROM members")
+            members = cur.fetchall()
+    ok = 0
+    fail = 0
+    for m in members:
+        try:
+            if image_id:
+                await bot.send_photo(m["tg_id"], image_id, caption=txt, parse_mode="HTML")
+            else:
+                await bot.send_message(m["tg_id"], txt, parse_mode="HTML")
+            ok += 1
+        except Exception:
+            fail += 1
+    await state.clear()
+    await message.answer(
+        f"✅ Рассылка завершена.\nДоставлено: {ok}\nНе доставлено: {fail}",
+        reply_markup=back_kb()
+    )
 
 # ---------------- КОМАНДЫ АДМИНА ----------------
 @dp.message(Command("pending"))
