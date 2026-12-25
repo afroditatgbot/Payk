@@ -1,6 +1,5 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — v3
-#  задачи со списком участников, картинки, назад, выполнено
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ
 # ============================================================
 
 import asyncio
@@ -153,8 +152,9 @@ def main_menu_kb(tg_id: int):
     is_adm = tg_id in ADMIN_IDS
     rows = []
     if is_member(tg_id):
+        rows.append([InlineKeyboardButton(text="🎯 Мои задачи", callback_data="my_tasks")])
+        rows.append([InlineKeyboardButton(text="📌 Задачи клана", callback_data="tasks_list")])
         rows.append([InlineKeyboardButton(text="👥 Участники", callback_data="members_list")])
-        rows.append([InlineKeyboardButton(text="📌 Задачи", callback_data="tasks_list")])
         rows.append([InlineKeyboardButton(text="📝 Заметки", callback_data="notes_list")])
         rows.append([InlineKeyboardButton(text="👤 Мой профиль", callback_data="my_profile")])
         rows.append([InlineKeyboardButton(text="📌 ТАКТИКА", callback_data="tactics_list")])
@@ -426,7 +426,7 @@ async def note_text(message: Message, state: FSMContext):
         conn.commit()
     await message.answer("✅ Заметка добавлена!", reply_markup=back_kb())
 
-# ---------------- ЗАДАЧИ ----------------
+# ---------------- ЗАДАЧИ: ОБЩИЙ СПИСОК ----------------
 @dp.callback_query(F.data == "tasks_list")
 async def show_tasks(callback: CallbackQuery):
     await callback.answer()
@@ -445,18 +445,43 @@ async def show_tasks(callback: CallbackQuery):
         await callback.message.answer("📌 Задач пока нет.", reply_markup=back_kb())
         return
     for t in rows:
-        mark = "🔹 Личная (от общей)" if t.get("is_personal") else "🌐 Общая"
-        status = "✅ Выполнено" if t.get("is_done") else "⏳ В работе"
-        txt = f"📌 {t['text']}\n\n<i>{mark}</i>\n{status}"
-        btns = []
-        if not t.get("is_done") and (callback.from_user.id in ADMIN_IDS or t.get("target_tg_id") == callback.from_user.id):
-            btns.append([InlineKeyboardButton(text="✅ Выполнено", callback_data=f"task_done:{t['id']}")])
-        btns.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")])
-        kb = InlineKeyboardMarkup(inline_keyboard=btns)
-        if t.get("image_id"):
-            await callback.message.answer_photo(t["image_id"], caption=txt, parse_mode="HTML", reply_markup=kb)
-        else:
-            await callback.message.answer(txt, parse_mode="HTML", reply_markup=kb)
+        await send_task_card(callback.from_user.id, callback.message, t)
+
+# ---------------- ЗАДАЧИ: МОИ ----------------
+@dp.callback_query(F.data == "my_tasks")
+async def my_tasks(callback: CallbackQuery):
+    await callback.answer()
+    if not is_member(callback.from_user.id):
+        await callback.message.answer("Доступно только участникам клана.", reply_markup=back_kb())
+        return
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT * FROM tasks
+                WHERE target_tg_id IS NULL OR target_tg_id = %s
+                ORDER BY is_done ASC, id DESC
+            """, (callback.from_user.id,))
+            rows = cur.fetchall()
+    if not rows:
+        await callback.message.answer("🎯 У тебя пока нет задач.", reply_markup=back_kb())
+        return
+    header = await callback.message.answer("🎯 <b>Твои задачи</b>", parse_mode="HTML")
+    for t in rows:
+        await send_task_card(callback.from_user.id, callback.message, t)
+
+async def send_task_card(user_id: int, message: Message, t: dict):
+    mark = "🔹 Личная" if t.get("is_personal") else "🌐 Общая"
+    status = "✅ Выполнено" if t.get("is_done") else "⏳ В работе"
+    txt = f"📌 {t['text']}\n\n<i>{mark}</i> · {status}"
+    btns = []
+    if not t.get("is_done") and (user_id in ADMIN_IDS or t.get("target_tg_id") == user_id):
+        btns.append([InlineKeyboardButton(text="✅ Выполнено", callback_data=f"task_done:{t['id']}")])
+    btns.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="back_main")])
+    kb = InlineKeyboardMarkup(inline_keyboard=btns)
+    if t.get("image_id"):
+        await message.answer_photo(t["image_id"], caption=txt, parse_mode="HTML", reply_markup=kb)
+    else:
+        await message.answer(txt, parse_mode="HTML", reply_markup=kb)
 
 @dp.callback_query(F.data.startswith("task_done:"))
 async def task_done(callback: CallbackQuery):
@@ -476,7 +501,7 @@ async def task_done(callback: CallbackQuery):
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer("✅ Задача отмечена как выполненная!", reply_markup=back_kb())
 
-# ---------------- СОЗДАНИЕ ЗАДАЧ (через кнопки админ-панели) ----------------
+# ---------------- СОЗДАНИЕ ЗАДАЧ ----------------
 @dp.callback_query(F.data == "admin_add_task_global")
 async def admin_add_task_global(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id not in ADMIN_IDS:
@@ -502,11 +527,9 @@ async def task_text(message: Message, state: FSMContext):
     await state.update_data(text=message.text.strip())
     data = await state.get_data()
     if data.get("global_task"):
-        # общая — сразу к картинке
         await state.set_state(TaskForm.image)
         await message.answer("📷 Прикрепи картинку к задаче или напиши «нет»:")
     else:
-        # личная — показываем список участников кнопками
         with db_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT tg_id, nickname, name FROM members ORDER BY id DESC")
