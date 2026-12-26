@@ -1,9 +1,10 @@
 # ============================================================
-#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v20
-#  + автоуведомления: разведка, альянс, враг
+#  БОТ КЛАНА PAYK (Oxide Mobile) — ФИНАЛ v22
+#  до 3 фото к задачам + редактирование картинок
 # ============================================================
 
 import asyncio
+import json
 import logging
 import os
 import psycopg2
@@ -16,7 +17,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     Message, CallbackQuery,
-    InlineKeyboardMarkup, InlineKeyboardButton
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    InputMediaPhoto
 )
 
 # ---------------- КОНФИГ ----------------
@@ -75,6 +77,7 @@ def init_db():
                 target_nickname TEXT,
                 is_personal BOOLEAN DEFAULT FALSE,
                 image_id TEXT,
+                image_ids TEXT,
                 category TEXT,
                 created_at TIMESTAMP DEFAULT NOW(),
                 is_done BOOLEAN DEFAULT FALSE
@@ -104,6 +107,7 @@ def init_db():
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_personal BOOLEAN DEFAULT FALSE;")
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_done BOOLEAN DEFAULT FALSE;")
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS image_id TEXT;")
+            cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS image_ids TEXT;")
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category TEXT;")
             cur.execute("ALTER TABLE raids ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending';")
             cur.execute("ALTER TABLE raids ADD COLUMN IF NOT EXISTS submitted_by BIGINT;")
@@ -146,6 +150,7 @@ class TaskForm(StatesGroup):
 
 class TaskEditForm(StatesGroup):
     new_text = State()
+    new_images = State()
 
 class RelationForm(StatesGroup):
     name = State()
@@ -532,6 +537,17 @@ async def task_card(callback: CallbackQuery):
         return
     await send_task_card(callback.from_user.id, callback.message, t, back_cb="my_tasks")
 
+def get_task_images(t: dict):
+    ids = []
+    if t.get("image_ids"):
+        try:
+            ids = json.loads(t["image_ids"])
+        except Exception:
+            ids = []
+    if not ids and t.get("image_id"):
+        ids = [t["image_id"]]
+    return ids
+
 async def send_task_card(user_id: int, message: Message, t: dict, back_cb="my_tasks"):
     cat = t.get("category") or "Другое"
     mark = f"🔹 Личная — {t.get('target_nickname')}" if t.get("is_personal") else "🌐 Общая"
@@ -547,8 +563,13 @@ async def send_task_card(user_id: int, message: Message, t: dict, back_cb="my_ta
         btns.append([InlineKeyboardButton(text="✅ Выполнено", callback_data=f"task_done:{t['id']}")])
     btns.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb)])
     kb = InlineKeyboardMarkup(inline_keyboard=btns)
-    if t.get("image_id"):
-        await message.answer_photo(t["image_id"], caption=txt, parse_mode="HTML", reply_markup=kb)
+    imgs = get_task_images(t)
+    if len(imgs) > 1:
+        media = [InputMediaPhoto(media=i) for i in imgs[:3]]
+        await message.answer_media_group(media)
+        await message.answer(txt, parse_mode="HTML", reply_markup=kb)
+    elif len(imgs) == 1:
+        await message.answer_photo(imgs[0], caption=txt, parse_mode="HTML", reply_markup=kb)
     else:
         await message.answer(txt, parse_mode="HTML", reply_markup=kb)
 
@@ -574,7 +595,7 @@ async def admin_add_task_global(callback: CallbackQuery, state: FSMContext):
         return
     await callback.answer()
     await state.set_state(TaskForm.text)
-    await state.update_data(global_task=True)
+    await state.update_data(global_task=True, images=[])
     await callback.message.answer("🌐 Введи <b>текст общей задачи</b> (для всех):", parse_mode="HTML")
 
 @dp.callback_query(F.data == "admin_add_task_personal")
@@ -584,7 +605,7 @@ async def admin_add_task_personal(callback: CallbackQuery, state: FSMContext):
         return
     await callback.answer()
     await state.set_state(TaskForm.text)
-    await state.update_data(global_task=False)
+    await state.update_data(global_task=False, images=[])
     await callback.message.answer("🔹 Введи <b>текст личной задачи</b>:", parse_mode="HTML")
 
 @dp.message(TaskForm.text)
@@ -646,34 +667,44 @@ async def choose_category(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Нет прав", show_alert=True)
         return
     cat = callback.data.split(":", 1)[1]
-    await state.update_data(category=cat)
+    await state.update_data(category=cat, images=[])
     await state.set_state(TaskForm.image)
     await callback.message.answer(
-        f"Тип задачи: {CAT_ICONS.get(cat, '📦')} <b>{cat}</b>\n\n📷 Прикрепи картинку к задаче или напиши «нет»:",
+        f"Тип задачи: {CAT_ICONS.get(cat, '📦')} <b>{cat}</b>\n\n"
+        f"📷 Пришли <b>до 3 скриншотов</b> (по одному). Когда закончишь — напиши «готово» или «нет»:",
         parse_mode="HTML"
     )
 
 @dp.message(TaskForm.image, F.photo)
 async def task_image_photo(message: Message, state: FSMContext):
     data = await state.get_data()
-    await _save_task_and_finish(message, state, data, message.photo[-1].file_id)
+    imgs = data.get("images") or []
+    if len(imgs) >= 3:
+        await message.answer("Уже 3 фото — больше не надо. Напиши «готово».")
+        return
+    imgs.append(message.photo[-1].file_id)
+    await state.update_data(images=imgs)
+    await message.answer(f"📷 Фото {len(imgs)}/3 добавлено. Пришли ещё или напиши «готово».")
 
 @dp.message(TaskForm.image, F.text)
 async def task_image_text(message: Message, state: FSMContext):
     data = await state.get_data()
-    await _save_task_and_finish(message, state, data, None)
+    imgs = data.get("images") or []
+    await _save_task_and_finish(message, state, data, imgs)
 
-async def _save_task_and_finish(message: Message, state: FSMContext, data: dict, image_id):
+async def _save_task_and_finish(message: Message, state: FSMContext, data: dict, images: list):
     if not data.get("global_task") and not data.get("target_tg_id"):
         await message.answer("Выбери ответственного ещё раз.")
         return
+    image_ids_json = json.dumps(images) if images else None
+    first_image = images[0] if images else None
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO tasks (text, target_tg_id, target_nickname, is_personal, image_id, category) "
-                "VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",
+                "INSERT INTO tasks (text, target_tg_id, target_nickname, is_personal, image_id, image_ids, category) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (data.get("text"), data.get("target_tg_id"), data.get("target_nickname"),
-                 data.get("is_personal", False), image_id, data.get("category"))
+                 data.get("is_personal", False), first_image, image_ids_json, data.get("category"))
             )
             task_id = cur.fetchone()["id"]
         conn.commit()
@@ -700,11 +731,14 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
             f"📌 У тебя появилась новая задача:\n"
             f"{cat_icon} Тип: <b>{cat}</b>\n\n"
             f"{data.get('text')}\n\n"
-            f"<i>От: {message.from_user.full_name}</i>"
+            f"<i>От: Тюр</i>"
         )
         try:
-            if image_id:
-                await bot.send_photo(target_id, image_id, caption=txt, parse_mode="HTML")
+            if len(images) > 1:
+                await bot.send_media_group(target_id, [InputMediaPhoto(media=i) for i in images[:3]])
+                await bot.send_message(target_id, txt, parse_mode="HTML")
+            elif len(images) == 1:
+                await bot.send_photo(target_id, images[0], caption=txt, parse_mode="HTML")
             else:
                 await bot.send_message(target_id, txt, parse_mode="HTML")
         except Exception:
@@ -715,7 +749,7 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
             f"У нас появилась новая задача:\n"
             f"{cat_icon} Тип: <b>{cat}</b>\n\n"
             f"{data.get('text')}\n\n"
-            f"<i>От: {message.from_user.full_name}</i>"
+            f"<i>От: Тюр</i>"
         )
         with db_conn() as conn:
             with conn.cursor() as cur:
@@ -723,8 +757,11 @@ async def _save_task_and_finish(message: Message, state: FSMContext, data: dict,
                 members = cur.fetchall()
         for m in members:
             try:
-                if image_id:
-                    await bot.send_photo(m["tg_id"], image_id, caption=txt, parse_mode="HTML")
+                if len(images) > 1:
+                    await bot.send_media_group(m["tg_id"], [InputMediaPhoto(media=i) for i in images[:3]])
+                    await bot.send_message(m["tg_id"], txt, parse_mode="HTML")
+                elif len(images) == 1:
+                    await bot.send_photo(m["tg_id"], images[0], caption=txt, parse_mode="HTML")
                 else:
                     await bot.send_message(m["tg_id"], txt, parse_mode="HTML")
             except Exception:
@@ -784,12 +821,16 @@ async def admin_task_card(callback: CallbackQuery):
     btns = []
     if not t.get("is_done"):
         btns.append([InlineKeyboardButton(text="✅ Выполнено", callback_data=f"task_done:{t['id']}")])
-    btns.append([InlineKeyboardButton(text="✏️ Редактировать текст", callback_data=f"edit_task:{t['id']}")])
-    btns.append([InlineKeyboardButton(text="🗑 Удалить задачу", callback_data=f"del_task:{t['id']}")])
+    btns.append([InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"edit_task:{t['id']}")])
+    btns.append([InlineKeyboardButton(text="🗑 Удалить", callback_data=f"del_task:{t['id']}")])
     btns.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_tasks_all")])
     kb = InlineKeyboardMarkup(inline_keyboard=btns)
-    if t.get("image_id"):
-        await callback.message.answer_photo(t["image_id"], caption=txt, parse_mode="HTML", reply_markup=kb)
+    imgs = get_task_images(t)
+    if len(imgs) > 1:
+        await callback.message.answer_media_group([InputMediaPhoto(media=i) for i in imgs[:3]])
+        await callback.message.answer(txt, parse_mode="HTML", reply_markup=kb)
+    elif len(imgs) == 1:
+        await callback.message.answer_photo(imgs[0], caption=txt, parse_mode="HTML", reply_markup=kb)
     else:
         await callback.message.answer(txt, parse_mode="HTML", reply_markup=kb)
 
@@ -802,18 +843,60 @@ async def edit_task(callback: CallbackQuery, state: FSMContext):
     tid = int(callback.data.split(":")[1])
     await state.update_data(edit_task_id=tid)
     await state.set_state(TaskEditForm.new_text)
-    await callback.message.answer(f"✏️ Введи новый текст для задачи #{tid}:")
+    await callback.message.answer(f"✏️ Введи новый <b>текст</b> для задачи #{tid}:", parse_mode="HTML")
 
 @dp.message(TaskEditForm.new_text)
 async def edit_task_text(message: Message, state: FSMContext):
     data = await state.get_data()
     tid = data.get("edit_task_id")
-    await state.clear()
+    await state.update_data(new_text_value=message.text.strip(), edit_images=[])
+    await state.set_state(TaskEditForm.new_images)
+    await message.answer(
+        "📷 Пришли новые скриншоты (до 3) или напиши «нет», чтобы оставить старые:",
+    )
+
+@dp.message(TaskEditForm.new_images, F.photo)
+async def edit_task_images_photo(message: Message, state: FSMContext):
+    data = await state.get_data()
+    imgs = data.get("edit_images") or []
+    if len(imgs) >= 3:
+        await message.answer("Уже 3 фото. Напиши «готово».")
+        return
+    imgs.append(message.photo[-1].file_id)
+    await state.update_data(edit_images=imgs)
+    await message.answer(f"📷 Фото {len(imgs)}/3 добавлено. Ещё или напиши «готово».")
+
+@dp.message(TaskEditForm.new_images, F.text)
+async def edit_task_images_text(message: Message, state: FSMContext):
+    data = await state.get_data()
+    tid = data.get("edit_task_id")
+    new_text = data.get("new_text_value")
+    imgs = data.get("edit_images") or []
+    old_imgs = None
     with db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("UPDATE tasks SET text = %s WHERE id = %s", (message.text.strip(), tid))
+            cur.execute("SELECT image_ids, image_id FROM tasks WHERE id = %s", (tid,))
+            row = cur.fetchone()
+            if row:
+                if row.get("image_ids"):
+                    try:
+                        old_imgs = json.loads(row["image_ids"])
+                    except Exception:
+                        old_imgs = []
+                elif row.get("image_id"):
+                    old_imgs = [row["image_id"]]
+    final_imgs = imgs if imgs else (old_imgs or [])
+    image_ids_json = json.dumps(final_imgs) if final_imgs else None
+    first_image = final_imgs[0] if final_imgs else None
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE tasks SET text = %s, image_id = %s, image_ids = %s WHERE id = %s",
+                (new_text, first_image, image_ids_json, tid)
+            )
         conn.commit()
-    await message.answer("✅ Текст задачи обновлён!", reply_markup=back_kb())
+    await state.clear()
+    await message.answer("✅ Задача обновлена!", reply_markup=back_kb())
 
 @dp.callback_query(F.data.startswith("del_task:"))
 async def del_task(callback: CallbackQuery):
@@ -1004,7 +1087,6 @@ async def _save_relation_and_finish(message: Message, state: FSMContext, data: d
     await state.clear()
     await message.answer("✅ Карточка добавлена!", reply_markup=back_kb())
 
-    # уведомление всем участникам
     if data.get("kind") == "alliance":
         txt = f"🤝 <b>Заключён альянс с {data.get('name')}!</b>\n\nПодробности — в разделе «🤝 Альянсы/Враги»."
     else:
@@ -1140,7 +1222,7 @@ async def _save_raid_and_finish(message: Message, state: FSMContext, data: dict,
         f"💥 Расчёт СИХ: <b>{data.get('force_estimate')}</b>\n"
         f"🎯 Роль в рейде: <b>{data.get('raid_role')}</b>\n"
         f"📝 Прочее: {data.get('description') or '—'}\n\n"
-        f"<i>От: {message.from_user.full_name}</i>"
+        f"<i>От: Тюр</i>"
     )
     for admin_id in ADMIN_IDS:
         try:
@@ -1176,7 +1258,6 @@ async def raid_accept(callback: CallbackQuery):
         except Exception:
             pass
 
-    # уведомление всем участникам
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT tg_id FROM members")
@@ -1401,7 +1482,7 @@ async def _send_broadcast(message: Message, state: FSMContext, data: dict, image
     txt = (
         f"📢 <b>Сообщение от клана PAYK</b>\n\n"
         f"{data.get('text')}\n\n"
-        f"<i>От: {message.from_user.full_name}</i>"
+        f"<i>От: Тюр</i>"
     )
     with db_conn() as conn:
         with conn.cursor() as cur:
